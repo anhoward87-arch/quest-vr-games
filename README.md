@@ -9,13 +9,11 @@ using WebXR and plain WebGL, so it runs in Meta Quest Browser with no install an
 | `chop-shop.html` | Chop Shop VR, rhythm food-chopping | Recovered from OneDrive `Chop_Shop_VR.html` |
 | `australind.html` | Australind Adventures VR, creature care on the estuary | New VR version of the iPad game (iPad build stays in `australind-adventures`) |
 | `duel.html` | Sword Trial VR | Rebuilt from scratch (12 levels, 10 swords, red hit flash, no blood) |
-| `race.html` | Coastline Circuit cockpit racer | **Not recovered** |
+| `race.html` | Coastline Circuit cockpit racer | Rebuilt from scratch (two-hand wheel, power-ups, 5 rivals, time trial) |
 
-## Recovering the missing games
+## Old ChatGPT versions
 
-`duel.html` and `race.html` only exist inside the ChatGPT conversation "Accessing URLs on Quest 2" and on the
-ChatGPT-hosted launcher, which sits behind a ChatGPT login. Download the newest copy of each from that chat into
-OneDrive `Documents/ChatGPT/Quest 2 VR games`, and they can be added here.
+The earlier Sword Trial and racing builds were never recovered; both were rebuilt from scratch in Dec 2026.
 
 ## Running it on the Quest
 
