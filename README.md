@@ -7,6 +7,7 @@ using WebXR and plain WebGL, so it runs in Meta Quest Browser with no install an
 |---|---|---|
 | `index.html` | Launcher | New (the old ChatGPT-hosted launcher's source wasn't recoverable) |
 | `chop-shop.html` | Chop Shop VR, rhythm food-chopping | Recovered from OneDrive `Chop_Shop_VR.html` |
+| `australind.html` | Australind Adventures VR, creature care on the estuary | New VR version of the iPad game (iPad build stays in `australind-adventures`) |
 | `duel.html` | Sword Trial VR (15 levels) | **Not recovered** |
 | `race.html` | Coastline Circuit cockpit racer | **Not recovered** |
 

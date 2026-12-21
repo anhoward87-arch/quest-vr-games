@@ -55,8 +55,8 @@ function shader(type, source) {
 }
 function setupGraphics() {
   program = gl.createProgram();
-  gl.attachShader(program, shader(gl.VERTEX_SHADER, 'attribute vec3 aPosition;attribute vec3 aColor;uniform mat4 projection,view;varying vec3 color;void main(){color=aColor;gl_Position=projection*view*vec4(aPosition,1.0);}'));
-  gl.attachShader(program, shader(gl.FRAGMENT_SHADER, 'precision mediump float;varying vec3 color;void main(){gl_FragColor=vec4(color,1.0);}'));
+  gl.attachShader(program, shader(gl.VERTEX_SHADER, 'attribute vec3 aPosition;attribute vec3 aColor;uniform mat4 projection,view;varying vec3 color;varying float depth;void main(){color=aColor;vec4 eye=view*vec4(aPosition,1.0);depth=-eye.z;gl_Position=projection*eye;}'));
+  gl.attachShader(program, shader(gl.FRAGMENT_SHADER, 'precision highp float;varying vec3 color;varying float depth;void main(){float fog=smoothstep(4.0,13.0,depth)*.55;vec3 c=mix(pow(color,vec3(.92)),vec3(.13,.10,.21),fog);gl_FragColor=vec4(c,1.0);}'));
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
   buffer = gl.createBuffer();
@@ -83,11 +83,11 @@ function box(x,y,z,w,h,d,color) {
 }
 function ellipsoid(x,y,z,size,color,turn=0) {
   const point = (row,col) => {
-    const latitude = Math.PI * row / 8, longitude = Math.PI * col / 6 + turn;
+    const latitude = Math.PI * row / 12, longitude = Math.PI * col / 9 + turn;
     return [x+size[0]*Math.sin(latitude)*Math.cos(longitude),y+size[1]*Math.cos(latitude),z+size[2]*Math.sin(latitude)*Math.sin(longitude)];
   };
-  for(let row=0;row<8;row++) for(let col=0;col<12;col++){
-    const light = .59 + .27 * Math.cos((row-1)*Math.PI/8) + .16 * Math.sin(col*Math.PI/6+turn);
+  for(let row=0;row<12;row++) for(let col=0;col<18;col++){
+    const light = .59 + .27 * Math.cos((row-1.5)*Math.PI/12) + .16 * Math.sin(col*Math.PI/9+turn);
     quad(point(row,col),point(row,col+1),point(row+1,col+1),point(row+1,col),shade(color,light));
   }
 }
@@ -240,7 +240,7 @@ function drawFallback(t,w,h){
 }
 function screenFrame(timestamp){
   if(session) return;
-  const scale=Math.min(devicePixelRatio,1.5);
+  const scale=Math.min(devicePixelRatio,2);
   const w=Math.max(1,Math.round(canvas.clientWidth*scale)), h=Math.max(1,Math.round(canvas.clientHeight*scale));
   if(canvas.width!==w || canvas.height!==h) { canvas.width=w; canvas.height=h; }
   const aspect=w/h, focal=1.30*Math.min(1,aspect/1.15), near=.04,far=35;
@@ -406,7 +406,9 @@ async function enterVR(){
     if(audioError) throw audioError;
     await gl.makeXRCompatible();
     space=await newSession.requestReferenceSpace('local-floor');
-    layer=new XRWebGLLayer(newSession,gl,{alpha:false,framebufferScaleFactor:.9});
+    const nativeScale=XRWebGLLayer.getNativeFramebufferScaleFactor?.(newSession)||1.2;
+    layer=new XRWebGLLayer(newSession,gl,{alpha:false,antialias:true,framebufferScaleFactor:Math.min(1.2,Math.max(1,nativeScale))});
+    if('fixedFoveation' in layer) layer.fixedFoveation=.5;
     newSession.updateRenderState({baseLayer:layer,depthNear:.05,depthFar:35});
     centered=false;
     session=newSession;
