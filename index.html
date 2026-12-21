@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quest VR Games</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#100f20;color:#f9f6ed}
+body{margin:0;padding:clamp(16px,4vw,48px)}h1{font-size:clamp(36px,7vw,64px);margin:0 0 8px;letter-spacing:-.04em}
+#secure{margin:0 0 24px;color:#ffd070;font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px}
+a.card,div.card{display:block;padding:26px;border-radius:22px;border:1px solid #575168;background:#1b1730;color:inherit;text-decoration:none}
+a.card:hover,a.card:focus-visible{background:#2b2441;outline:3px solid #a0f5cc}
+.card h2{margin:0 0 8px;font-size:30px}.card p{margin:0;color:#ddd6e6;line-height:1.45}
+.card small{display:block;margin-top:14px;color:#98f5cd;font-weight:700}
+div.card{opacity:.55}
+</style>
+</head>
+<body>
+<h1>Quest VR Games</h1>
+<p id="secure"></p>
+<div class="grid">
+  <a class="card" href="chop-shop.html"><h2>Chop Shop VR</h2><p>Swing through flying food in time with the beat.</p><small>Ready</small></a>
+  <a class="card" href="duel.html" data-needs="duel.html"><h2>Sword Trial VR</h2><p>Original PG sword duels across arenas.</p><small>Source not recovered yet</small></a>
+  <a class="card" href="race.html" data-needs="race.html"><h2>Coastline Circuit</h2><p>Cockpit racer: both controllers are the wheel.</p><small>Source not recovered yet</small></a>
+</div>
+<script>
+const msg=document.getElementById('secure');
+if(!isSecureContext) msg.textContent='This page is not on HTTPS, so Enter VR will stay greyed out. Open it from an https:// address.';
+else if(!navigator.xr) msg.textContent='This browser has no WebXR. Open this page in Meta Quest Browser.';
+for(const card of document.querySelectorAll('[data-needs]')){
+  fetch(card.dataset.needs,{method:'HEAD'}).then(r=>{
+    if(r.ok){card.querySelector('small').textContent='Ready';}
+    else{const d=document.createElement('div');d.className='card';d.innerHTML=card.innerHTML;card.replaceWith(d);}
+  }).catch(()=>{});
+}
+</script>
+</body>
+</html>

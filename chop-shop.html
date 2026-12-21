@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="A food-chopping rhythm arcade game for WebXR and desktop.">
+<title>Chop Shop VR</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;color:#f9f6ed;background:#100f20}
+*{box-sizing:border-box}body{margin:0}canvas{width:100%;height:100dvh;display:block}#ui{position:fixed;inset:0;display:grid;place-items:center;pointer-events:none;padding:16px}#panel{pointer-events:auto;width:min(470px,100%);padding:clamp(20px,5vw,40px);border:1px solid #575168;border-radius:24px;background:#171426ee;box-shadow:0 25px 100px #0a0611a0}
+h1{font-weight:950;font-size:clamp(42px,10vw,72px);line-height:.86;letter-spacing:-.085em;margin:9px 0 20px}h1 span{color:#ffd070}p{line-height:1.5;margin:10px 0;color:#ddd6e6}.tag{font-size:14px;letter-spacing:.12em;color:#98f5cd;font-weight:800}label{display:flex;align-items:center;justify-content:space-between;margin:20px 0 10px;font-weight:700}button,select{font:inherit;font-weight:800;border:1px solid #605871;border-radius:11px;padding:11px 14px;background:#2b2441;color:inherit}button{cursor:pointer}button:focus-visible,select:focus-visible{outline:3px solid #fff;outline-offset:2px}button:disabled{opacity:.47;cursor:default}.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}#vr{background:#a0f5cc;color:#132c2a;border-color:transparent}#hud{position:fixed;inset:12px 14px auto;display:flex;justify-content:center;gap:9px;pointer-events:none;font-weight:800}#hud span,#hud button{background:#20192fed;border:1px solid #575168;border-radius:9px;padding:7px 10px}#hud button{pointer-events:auto}#pads{position:fixed;inset:auto 0 0;display:grid;grid-template-columns:repeat(4,1fr);gap:7px;padding:10px;max-width:700px;margin:auto}#pads button{background:#211c35e8;touch-action:manipulation}#pads small{display:block;color:#ded8ec}#message{font-weight:700;color:#ffd070}#status{font-size:14px;min-height:2lh} [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<canvas id="scene" aria-label="3D kitchen and incoming food"></canvas>
+<div id="hud" hidden><span id="score"></span><span id="combo"></span><span id="time"></span><button id="quit">End round</button></div>
+<div id="pads" hidden></div>
+<div id="ui"><main id="panel">
+<div class="tag">RHYTHM KITCHEN</div>
+<h1>Chop Shop <span>VR</span></h1>
+<p>Swing through flying food as it crosses the glowing line. Chain clean chops to build your combo.</p>
+<label>Difficulty <select id="difficulty"><option value="prep">Prep · 96 BPM</option><option value="rush">Dinner Rush · 124 BPM</option></select></label>
+<div class="actions"><button id="vr" disabled>Enter VR</button><button id="flat">Play on screen</button></div>
+<p id="status" role="status">Checking for a VR headset…</p><p id="message" role="status" hidden></p>
+</main></div>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const canvas = byId('scene'), gl = canvas.getContext('webgl', {alpha:false, xrCompatible:true, antialias:true});
+const fallback = gl ? null : canvas.getContext('2d');
+const vrButton = byId('vr'), status = byId('status'), flatButton = byId('flat');
+const colors = {mint:[.35,1,.72], gold:[1,.75,.27], teal:[.16,.65,.60], white:[1,.94,.78]};
+const food = [
+  {name:'Watermelon', skin:[.15,.69,.35], flesh:[1,.30,.40], size:[.15,.135,.145]},
+  {name:'Tomato', skin:[.96,.23,.30], flesh:[1,.56,.33], size:[.14,.125,.13]},
+  {name:'Orange', skin:[1,.55,.12], flesh:[1,.78,.32], size:[.133,.137,.135]},
+  {name:'Aubergine', skin:[.66,.36,.97], flesh:[.95,.88,.59], size:[.115,.17,.105]}
+];
+const lanes = [-.66,-.22,.22,.66], keys = ['d','f','j','k'], hitZ = -.64;
+const identity = new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
+const screenView = identity.slice();
+screenView[13] = -1.42;
+let program, buffer, vertexLocation, colorLocation, projectionLocation, viewLocation, projection;
+let vertices = [], session, space, layer, audio, round, flatFrame, audioStep = 0;
+let centered = false;
+let best = {};
+try { best = JSON.parse(localStorage.getItem('chopShopBest') || '{}') || {}; } catch {}
+const previousBlades = new Map();
+
+function shader(type, source) {
+  const handle = gl.createShader(type);
+  gl.shaderSource(handle, source);
+  gl.compileShader(handle);
+  if (!gl.getShaderParameter(handle, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(handle));
+  return handle;
+}
+function setupGraphics() {
+  program = gl.createProgram();
+  gl.attachShader(program, shader(gl.VERTEX_SHADER, 'attribute vec3 aPosition;attribute vec3 aColor;uniform mat4 projection,view;varying vec3 color;void main(){color=aColor;gl_Position=projection*view*vec4(aPosition,1.0);}'));
+  gl.attachShader(program, shader(gl.FRAGMENT_SHADER, 'precision mediump float;varying vec3 color;void main(){gl_FragColor=vec4(color,1.0);}'));
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  buffer = gl.createBuffer();
+  vertexLocation = gl.getAttribLocation(program,'aPosition');
+  colorLocation = gl.getAttribLocation(program,'aColor');
+  projectionLocation = gl.getUniformLocation(program,'projection');
+  viewLocation = gl.getUniformLocation(program,'view');
+  gl.enable(gl.DEPTH_TEST);
+}
+function triangle(a,b,c,color) {
+  vertices.push(...a,...color,...b,...color,...c,...color);
+}
+function quad(a,b,c,d,color) {
+  triangle(a,b,c,color);
+  triangle(a,c,d,color);
+}
+function shade(color, factor) { return color.map(value => value * factor); }
+function box(x,y,z,w,h,d,color) {
+  const a=[x-w/2,y-h/2,z-d/2], b=[x+w/2,y-h/2,z-d/2], c=[x+w/2,y+h/2,z-d/2], e=[x-w/2,y+h/2,z-d/2];
+  const f=[a[0],a[1],z+d/2], g=[b[0],b[1],f[2]], j=[c[0],c[1],f[2]], k=[e[0],e[1],f[2]];
+  quad(f,g,j,k,color); quad(a,b,c,e,shade(color,.62));
+  quad(a,f,k,e,shade(color,.70)); quad(b,g,j,c,shade(color,.83));
+  quad(e,c,j,k,shade(color,1.16)); quad(a,b,g,f,shade(color,.55));
+}
+function ellipsoid(x,y,z,size,color,turn=0) {
+  const point = (row,col) => {
+    const latitude = Math.PI * row / 8, longitude = Math.PI * col / 6 + turn;
+    return [x+size[0]*Math.sin(latitude)*Math.cos(longitude),y+size[1]*Math.cos(latitude),z+size[2]*Math.sin(latitude)*Math.sin(longitude)];
+  };
+  for(let row=0;row<8;row++) for(let col=0;col<12;col++){
+    const light = .59 + .27 * Math.cos((row-1)*Math.PI/8) + .16 * Math.sin(col*Math.PI/6+turn);
+    quad(point(row,col),point(row,col+1),point(row+1,col+1),point(row+1,col),shade(color,light));
+  }
+}
+function rotatePoint(matrix,x,y,z) {
+  return [matrix[0]*x+matrix[4]*y+matrix[8]*z+matrix[12],matrix[1]*x+matrix[5]*y+matrix[9]*z+matrix[13],matrix[2]*x+matrix[6]*y+matrix[10]*z+matrix[14]];
+}
+function bladeMesh(matrix, side) {
+  const point=(x,y,z)=>rotatePoint(matrix,x,y,z);
+  const color=side==='left'?colors.mint:colors.gold;
+  quad(point(-.073,0,-.12),point(.073,0,-.12),point(.055,0,-.49),point(-.073,0,-.55),shade(color,.76));
+  quad(point(-.073,0,-.12),point(-.055,0,-.12),point(-.055,0,-.54),point(-.073,0,-.55),colors.white);
+  quad(point(-.036,0,.05),point(.036,0,.05),point(.036,0,-.13),point(-.036,0,-.13),color);
+}
+function kitchen(t) {
+  box(0,-.04,-4,9,.08,14,[.18,.14,.27]);
+  for(let i=0;i<9;i++) for(let j=0;j<13;j++){
+    if((i+j)%2===0) box(i-4,.006,-j+1,.99,.012,.99,[.24,.19,.33]);
+  }
+  box(0,2,-10,12,4,.1,[.28,.20,.37]);
+  for(const sign of [-1,1]){
+    box(sign*3.45,1,-4,1,.20,10,[.49,.35,.59]);
+    box(sign*3.45,.47,-4,.92,.92,10,[.24,.20,.36]);
+    for(let i=0;i<9;i++) box(sign*2.98,.56,-i+.25,.018,.045,.48,[.60,.45,.67]);
+    box(sign*3.9,3.55,-4,.11,.12,10,sign===1?colors.gold:colors.mint);
+    for(let i=0;i<5;i++) box(sign*(2.5+i*.25),2.6,-9.92,.08,1.6,.06,[.42,.30,.51]);
+  }
+  box(0,2.7,-9.85,3.6,.66,.1,[.14,.11,.25]);
+  box(0,2.38,-9.75,3.6,.045,.05,colors.mint);
+  const pulse = .84+.16*Math.cos(t*Math.PI*2/(round?.beat || .625));
+  for(const x of lanes){
+    box(x,.84,-4.5,.38,.035,7.73,[.21,.16,.32]);
+    box(x-.2,.863,-4.5,.018,.018,7.73,[.39,.29,.52]);
+    box(x,.865,hitZ,.36,.033,.073,shade(x<0?colors.mint:colors.gold,pulse));
+  }
+}
+const digitSegments = ['abcdef','bc','abged','abgcd','fgbc','afgcd','afgecd','abc','abcdefg','abfgcd'];
+const digitLines = {a:[0,.11,.072,.011],b:[.04,.078,.011,.063],c:[.04,.016,.011,.063],d:[0,-.018,.072,.011],e:[-.04,.016,.011,.063],f:[-.04,.078,.011,.063],g:[0,.047,.072,.011]};
+function numericDisplay(value,x,y,color) {
+  for(const digit of String(value).padStart(2,'0')){
+    for(const segment of Object.keys(digitLines)){
+      const [dx,dy,w,h]=digitLines[segment];
+      box(x+dx,y+dy,-2.65,w,h,.01,digitSegments[Number(digit)].includes(segment)?color:[.22,.17,.31]);
+    }
+    x+=.11;
+  }
+}
+function buildScene(t, blades=[]) {
+  vertices=[];
+  kitchen(t);
+  if(round){
+    for(const note of round.notes){
+      const dt=note.at-t;
+      if(note.done || dt>3 || dt<-.22) continue;
+      const z=hitZ-dt*2.55;
+      const x=lanes[note.lane], y=round.height+note.row*.28;
+      const f=food[note.kind];
+      ellipsoid(x,y,z,f.size,f.skin,t);
+      if(note.kind!==2) box(x,y+f.size[1]*.88,z,.10,.045,.07,[.26,.79,.34]);
+      if(note.kind===0) for(const offset of [-.078,0,.078]){
+        box(x+offset,y,z+.128,.016,.14,.01,[.06,.28,.17]);
+      }
+    }
+    for(const cut of round.cuts){
+      const elapsed=t-cut.at;
+      for(const side of [-1,1]){
+        const x=cut.x+side*elapsed*.77, y=cut.y+elapsed*.52-elapsed*elapsed*2.2, z=cut.z-elapsed*.43;
+        ellipsoid(x,y,z,[.075,.105,.095],cut.food.flesh,elapsed*4);
+        for(let i=0;i<3;i++) box(x+side*i*elapsed*.22,y+(i-1)*elapsed*.57,z,.018,.026,.018,cut.food.skin);
+      }
+    }
+    if(session){
+      const y=round.height+.75;
+      numericDisplay(round.score,-.31,y,colors.gold);
+      numericDisplay(round.combo,.23,y,colors.mint);
+      box(0,y-.11,-2.65,1.16,.027,.025,[.27,.22,.38]);
+      const remaining=Math.max(0,1-t/round.end);
+      if(remaining>0) box((remaining-1)*.58,y-.11,-2.60,1.16*remaining,.025,.02,colors.mint);
+    }
+  }else{
+    food.forEach((f,i)=>ellipsoid(lanes[i]*1.75,1.95+Math.sin(t*1.5+i)*.09,-2.6,f.size.map(v=>v*1.17),f.skin,t));
+  }
+  for(const blade of blades) bladeMesh(blade.matrix,blade.source.handedness);
+  gl.useProgram(program);
+  gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(vertexLocation);
+  gl.vertexAttribPointer(vertexLocation,3,gl.FLOAT,false,24,0);
+  gl.enableVertexAttribArray(colorLocation);
+  gl.vertexAttribPointer(colorLocation,3,gl.FLOAT,false,24,12);
+}
+function draw(proj,view,x,y,w,h){
+  gl.viewport(x,y,w,h);
+  gl.uniformMatrix4fv(projectionLocation,false,proj);
+  gl.uniformMatrix4fv(viewLocation,false,view);
+  gl.drawArrays(gl.TRIANGLES,0,vertices.length/6);
+}
+function clear(framebuffer) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);
+  gl.clearColor(.13,.10,.21,1);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+}
+function drawFallback(t,w,h){
+  const ctx=fallback, horizon=h*.33, laneWidth=Math.min(w*.20,h*.22);
+  const point=(lane,depth,row=0)=>{
+    const scale=1/(1+Math.max(0,depth)*.46);
+    return [w/2+(lane-1.5)*laneWidth*scale,horizon+(h*.39-row*h*.16)*scale,scale];
+  };
+  ctx.fillStyle='#241936';
+  ctx.fillRect(0,0,w,h);
+  ctx.fillStyle='#4d375c';
+  ctx.fillRect(0,horizon-3,w,6);
+  for(let lane=0;lane<4;lane++){
+    const [nearX,nearY]=point(lane,0),[farX,farY]=point(lane,9);
+    ctx.fillStyle=lane%2?'#332648':'#3c2d50';
+    ctx.beginPath();
+    ctx.moveTo(farX-laneWidth*.095,farY);
+    ctx.lineTo(farX+laneWidth*.095,farY);
+    ctx.lineTo(nearX+laneWidth*.47,nearY);
+    ctx.lineTo(nearX-laneWidth*.47,nearY);
+    ctx.fill();
+    ctx.fillStyle=lane<2?'#8cf5c5':'#ffd070';
+    ctx.fillRect(nearX-laneWidth*.43,nearY,laneWidth*.86,Math.max(3,h*.008));
+  }
+  const paintFood=(x,y,size,f,sliced=false)=>{
+    const rgb=values=>'rgb('+values.map(v=>Math.round(v*255)).join(',')+')';
+    const gradient=ctx.createLinearGradient(x-size,y-size,x+size,y+size);
+    gradient.addColorStop(0,rgb(sliced?f.flesh:f.skin));
+    gradient.addColorStop(1,rgb(shade(sliced?f.flesh:f.skin,.55)));
+    ctx.fillStyle=gradient;
+    ctx.beginPath();
+    ctx.ellipse(x,y,size*f.size[0]/.14,size*f.size[1]/.14,0,0,Math.PI*2);
+    ctx.fill();
+    if(!sliced && f!==food[2]){
+      ctx.fillStyle='#7dd368';
+      ctx.fillRect(x-size*.27,y-size*.89,size*.54,size*.16);
+    }
+  };
+  if(!round) return;
+  for(let i=round.notes.length-1;i>=0;i--){
+    const note=round.notes[i], dt=note.at-t;
+    if(note.done || dt>3 || dt<-.22) continue;
+    const [x,y,scale]=point(note.lane,dt*2.55,note.row);
+    paintFood(x,y-laneWidth*.18*scale,laneWidth*.27*scale,food[note.kind]);
+  }
+  for(const cut of round.cuts){
+    const elapsed=t-cut.at;
+    const [x,y]=point(lanes.indexOf(cut.x),0,(cut.y-round.height)/.28);
+    for(const side of [-1,1]) paintFood(x+side*laneWidth*(.13+elapsed*.85),y-laneWidth*(.22+elapsed*.4-elapsed*elapsed*2),laneWidth*.16,cut.food,true);
+  }
+}
+function screenFrame(timestamp){
+  if(session) return;
+  const scale=Math.min(devicePixelRatio,1.5);
+  const w=Math.max(1,Math.round(canvas.clientWidth*scale)), h=Math.max(1,Math.round(canvas.clientHeight*scale));
+  if(canvas.width!==w || canvas.height!==h) { canvas.width=w; canvas.height=h; }
+  const aspect=w/h, focal=1.30*Math.min(1,aspect/1.15), near=.04,far=35;
+  projection=new Float32Array([focal/aspect,0,0,0,0,focal,0,0,0,0,(far+near)/(near-far),-1,0,0,2*far*near/(near-far),0]);
+  screenView[14]=-.96;
+  const t=round?tick():timestamp/1000;
+  if(gl){
+    buildScene(t);
+    clear(null);
+    draw(projection,screenView,0,0,w,h);
+  } else drawFallback(t,w,h);
+  flatFrame=requestAnimationFrame(screenFrame);
+}
+
+function sound(time, from, to, duration, volume, type='sine') {
+  const oscillator=audio.createOscillator(), gain=audio.createGain();
+  oscillator.type=type;
+  oscillator.frequency.setValueAtTime(from,time);
+  oscillator.frequency.exponentialRampToValueAtTime(to,time+duration);
+  gain.gain.setValueAtTime(volume,time);
+  gain.gain.exponentialRampToValueAtTime(.001,time+duration);
+  oscillator.connect(gain).connect(audio.destination);
+  oscillator.start(time);
+  oscillator.stop(time+duration+.01);
+  return oscillator;
+}
+function playStep(step, time) {
+  const subdivision=step%8;
+  round.sounds.push(sound(time,subdivision%2===0?142:760,subdivision%2===0?43:390,.11,subdivision%2===0?.22:.09,subdivision%4===2?'triangle':'sine'));
+  if(subdivision%2===0){
+    const phrase=[110,130.81,98,146.83], root=phrase[Math.floor(step/8)%4];
+    round.sounds.push(sound(time,root*(subdivision===6?1.5:1),root,.19,.11,'triangle'));
+  }
+}
+async function startAudio() {
+  audio ||= new (window.AudioContext || window.webkitAudioContext)();
+  await audio.resume();
+}
+function startRound(height){
+  const mode=byId('difficulty').value, rush=mode==='rush', beat=60/(rush?124:96);
+  const offset=beat*4;
+  const pattern=[0,2,1,3,2,0,3,1,0,3,1,2,3,0,2,1];
+  const notes=[];
+  for(let i=0;i<64;i++){
+    if(!rush && i%8===7) continue;
+    const lane=pattern[i%pattern.length], at=offset+i*beat;
+    notes.push({lane,at,row:i%4===2?1:0,kind:(i+Math.floor(i/4))%4});
+    if(rush && i%4===3) notes.push({lane:(lane+2)%4,at:at+beat*.5,row:0,kind:(i+2)%4});
+  }
+  round={mode,beat,notes,height,offset,start:audio.currentTime+.10,end:offset+66*beat,score:0,combo:0,maxCombo:0,hits:0,cuts:[],sounds:[]};
+  audioStep=0;
+  byId('ui').hidden=true;
+  byId('hud').hidden=!!session;
+  byId('pads').hidden=!!session;
+}
+function finish(){
+  if(!round) return;
+  const result=round;
+  round=null;
+  result.sounds.forEach(node=>{try{node.stop();}catch{}});
+  best[result.mode]=Math.max(best[result.mode]||0,result.score);
+  try {localStorage.setItem('chopShopBest',JSON.stringify(best));} catch {}
+  byId('hud').hidden=true;
+  byId('pads').hidden=true;
+  byId('message').hidden=false;
+  byId('message').textContent= 'Score '+result.score+' · '+result.hits+'/'+result.notes.length+' chopped · Best combo '+result.maxCombo+' · High score '+best[result.mode];
+  if(session) session.end().catch(()=>{});
+  else byId('ui').hidden=false;
+}
+function tick() {
+  const current=round, t=audio.currentTime-current.start;
+  while(audioStep*current.beat/2<t+.12 && audioStep*current.beat/2<current.end){
+    const when=current.start+audioStep*current.beat/2;
+    if(when>=audio.currentTime) playStep(audioStep,when);
+    audioStep++;
+  }
+  for(const note of current.notes) if(!note.done && t-note.at>.22){note.done=true;current.combo=0;}
+  current.cuts=current.cuts.filter(cut=>t-cut.at<.47);
+  if(!session){
+    byId('score').textContent='Score '+current.score;
+    byId('combo').textContent='Combo ×'+current.combo;
+    byId('time').textContent=Math.max(0,Math.ceil(current.end-t))+'s';
+  }
+  if(t>=current.end) finish();
+  return t;
+}
+function chop(note,t){
+  round.combo++;
+  round.maxCombo=Math.max(round.combo,round.maxCombo);
+  round.hits++;
+  round.score+=(Math.abs(t-note.at)<.09?100:65)*Math.min(4,1+Math.floor((round.combo-1)/8));
+  note.done=true;
+  round.cuts.push({at:t,x:lanes[note.lane],y:round.height+note.row*.28,z:hitZ-(note.at-t)*2.55,food:food[note.kind]});
+  round.sounds.push(sound(audio.currentTime,630,190,.09,.12,'triangle'));
+}
+function flatChop(lane){
+  if(!round || session) return;
+  const t=audio.currentTime-round.start;
+  const target=round.notes.filter(note=>!note.done && note.lane===lane && Math.abs(note.at-t)<=.22)
+    .sort((a,b)=>Math.abs(a.at-t)-Math.abs(b.at-t))[0];
+  if(target) chop(target,t);
+}
+function distance(a,b){return Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);}
+function distanceToSegment(p,a,b){
+  const d=b.map((v,i)=>v-a[i]);
+  const square=d.reduce((sum,v)=>sum+v*v,0);
+  const u=square?Math.max(0,Math.min(1,d.reduce((sum,v,i)=>sum+v*(p[i]-a[i]),0)/square)):0;
+  return distance(p,a.map((v,i)=>v+u*d[i]));
+}
+function xrFrame(timestamp,frame){
+  if(!session || frame.session!==session) return;
+  session.requestAnimationFrame(xrFrame);
+  const pose=frame.getViewerPose(space);
+  if(!pose) return;
+  if(!centered){
+    const p=pose.transform.position, m=pose.transform.matrix;
+    const yaw=Math.atan2(m[8],m[10]);
+    space=space.getOffsetReferenceSpace(new XRRigidTransform({x:p.x,y:0,z:p.z},{x:0,y:Math.sin(yaw/2),z:0,w:Math.cos(yaw/2)}));
+    centered=true;
+    return;
+  }
+  if(!round && !byId('ui').hidden) startRound(Math.max(.65,Math.min(1.45,pose.transform.position.y-.37)));
+  const t=round?tick():0;
+  const blades=[];
+  for(const source of session.inputSources){
+    if(!source.gripSpace) continue;
+    const grip=frame.getPose(source.gripSpace,space);
+    if(!grip) { previousBlades.delete(source); continue; }
+    const matrix=grip.transform.matrix;
+    blades.push({source,matrix});
+    const points=[-.14,-.26,-.39,-.53].map(z=>rotatePoint(matrix,0,0,z));
+    const prev=previousBlades.get(source);
+    previousBlades.set(source,{points,time:timestamp});
+    if(!round || !prev || timestamp<=prev.time || timestamp-prev.time>90) continue;
+    const speed=distance(points[3],prev.points[3])*1000/(timestamp-prev.time);
+    if(speed<.60) continue;
+    for(const note of round.notes){
+      if(note.done || Math.abs(note.at-t)>.22) continue;
+      const center=[lanes[note.lane],round.height+note.row*.28,hitZ-(note.at-t)*2.55];
+      if(points.some((point,i)=>distanceToSegment(center,prev.points[i],point)<.16) ||
+         distanceToSegment(center,points[0],points[3])<.16){
+        chop(note,t);
+        source.gamepad?.hapticActuators?.[0]?.pulse(.28,38)?.catch(()=>{});
+      }
+    }
+  }
+  buildScene(t,blades);
+  clear(layer.framebuffer);
+  for(const view of pose.views){
+    const viewport=layer.getViewport(view);
+    draw(view.projectionMatrix,view.transform.inverse.matrix,viewport.x,viewport.y,viewport.width,viewport.height);
+  }
+}
+async function enterVR(){
+  if(session || round || vrButton.disabled) return;
+  vrButton.disabled=flatButton.disabled=true;
+  let newSession;
+  try {
+    const pending=navigator.xr.requestSession('immersive-vr',{requiredFeatures:['local-floor']});
+    const audioReady=startAudio().then(()=>null,error=>error);
+    newSession=await pending;
+    const audioError=await audioReady;
+    if(audioError) throw audioError;
+    await gl.makeXRCompatible();
+    space=await newSession.requestReferenceSpace('local-floor');
+    layer=new XRWebGLLayer(newSession,gl,{alpha:false,framebufferScaleFactor:.9});
+    newSession.updateRenderState({baseLayer:layer,depthNear:.05,depthFar:35});
+    centered=false;
+    session=newSession;
+    newSession.addEventListener('end',()=>{
+      session=null;
+      if(round) finish();
+      previousBlades.clear();
+      byId('ui').hidden=false;
+      vrButton.disabled=flatButton.disabled=false;
+      flatFrame=requestAnimationFrame(screenFrame);
+    },{once:true});
+    cancelAnimationFrame(flatFrame);
+    status.textContent='Grab both controllers. Your round starts when the kitchen appears.';
+    newSession.requestAnimationFrame(xrFrame);
+  } catch(error) {
+    if(newSession) await newSession.end().catch(()=>{});
+    vrButton.disabled=flatButton.disabled=false;
+    status.textContent='VR could not start. Reopen this page directly in Quest Browser and try again.';
+  }
+}
+keys.forEach((key,lane)=>{
+  const button=document.createElement('button');
+  button.textContent='Lane '+(lane+1);
+  const hint=document.createElement('small');
+  hint.textContent=key.toUpperCase();
+  button.append(hint);
+  button.addEventListener('pointerdown',event=>{event.preventDefault();flatChop(lane);});
+  button.addEventListener('click',event=>{if(event.detail===0) flatChop(lane);});
+  byId('pads').append(button);
+});
+document.addEventListener('keydown',event=>{
+  if(event.repeat || event.altKey || event.metaKey || event.ctrlKey) return;
+  const lane=keys.indexOf(event.key.toLowerCase());
+  if(lane>=0) flatChop(lane);
+});
+byId('quit').addEventListener('click',finish);
+vrButton.addEventListener('click',enterVR);
+flatButton.addEventListener('click',async()=>{
+  flatButton.disabled=true;
+  try {await startAudio();if(!session && !round) startRound(1.18);}
+  catch {status.textContent='Audio could not start. Reload this page and try again.';}
+  finally {flatButton.disabled=false;}
+});
+async function initialize(){
+  if(!gl && !fallback){
+    status.textContent='This browser could not draw the game.';
+    flatButton.disabled=true;
+    return;
+  }
+  if(gl) setupGraphics();
+  flatFrame=requestAnimationFrame(screenFrame);
+  status.textContent='On screen, press D, F, J or K, or tap a lane when food reaches the line.';
+  if(!gl || !isSecureContext || !navigator.xr) return;
+  if(await navigator.xr.isSessionSupported('immersive-vr').catch(()=>false)){
+    vrButton.disabled=false;
+    status.textContent='In VR, swing either controller through the food. On screen, use D, F, J and K.';
+  }
+}
+initialize().catch(()=>{status.textContent='The 3D kitchen could not load.';flatButton.disabled=true;});
+</script>
+</body>
+</html>
