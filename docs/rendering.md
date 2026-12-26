@@ -17,4 +17,8 @@ if about a quarter of frames are missed over 3 seconds.
 
 If a game stutters on the headset, lower the 1.2 to 1.1 first.
 
+Twill and the Tumbledown Town starts at the same settings and adds a sun shadow map that is drawn once per world
+(2048 x 2048), plus a fine surface grain. If about a quarter of frames are missed over 3 seconds it steps down to
+scale 1.0 with full foveation, and if that isn't enough it switches off the soft shadows and grain.
+
 None of this has been checked on a real Quest 2 yet.

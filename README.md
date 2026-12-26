@@ -10,6 +10,7 @@ using WebXR and plain WebGL, so it runs in Meta Quest Browser with no install an
 | `australind.html` | Australind Adventures VR, creature care on the estuary | New VR version of the iPad game (iPad build stays in `australind-adventures`) |
 | `duel.html` | Sword Trial VR | Rebuilt from scratch (12 levels, 10 swords, red hit flash, no blood) |
 | `race.html` | Coastline Circuit cockpit racer | Rebuilt from scratch (two-hand wheel, power-ups, 5 rivals, time trial) |
+| `twill.html` | Twill and the Tumbledown Town, creature-trick adventure | New original game (hub, 4 worlds, 5 tricks, 4 bosses, 24 mice, 12 keepsakes; no violence) |
 
 ## Old ChatGPT versions
 
